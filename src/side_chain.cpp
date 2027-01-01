@@ -35,6 +35,7 @@
 #include "json_parsers.h"
 #include "crypto.h"
 #include "carrot.h"
+#include "vey.h"
 #include "hardforks/hardforks.h"
 #include "pow_hash.h"
 
@@ -58,18 +59,13 @@ static_assert(1 <= UNCLE_BLOCK_DEPTH && UNCLE_BLOCK_DEPTH <= 10, "Invalid UNCLE_
 
 namespace p2pool {
 
-static constexpr uint8_t default_consensus_id[HASH_SIZE] = { 34,175,126,231,181,11,104,146,227,153,218,107,44,108,68,39,178,81,4,212,169,4,142,0,177,110,157,240,68,7,249,24 };
-static constexpr uint8_t mini_consensus_id[HASH_SIZE] = { 57,130,201,26,149,174,199,250,66,80,189,18,108,216,194,220,136,23,63,24,64,113,221,44,219,86,39,163,53,24,126,196 };
-static constexpr uint8_t nano_consensus_id[HASH_SIZE] = { 171,248,206,148,210,226,114,99,250,145,221,96,13,216,23,63,104,53,129,168,244,80,141,138,157,250,50,54,37,189,5,89 };
-static constexpr uint8_t beta_consensus_id[HASH_SIZE] = { 97,38,72,45,249,53,153,224,34,235,110,113,243,227,47,151,255,0,204,78,20,108,191,121,26,251,247,141,27,167,201,75 };
-
 NetworkType SideChain::s_networkType = NetworkType::Invalid;
 
 SideChain::SideChain(p2pool* pool, NetworkType type, const char* pool_name)
 	: m_pool(pool)
 	, m_chainTip{ nullptr }
 	, m_seenWalletsLastPruneTime(0)
-	, m_poolName(pool_name ? pool_name : "default")
+	, m_poolName(pool_name ? pool_name : "vey")
 	, m_targetBlockTime(10)
 	, m_minDifficulty(MIN_DIFFICULTY, 0)
 	, m_chainWindowSize(2160)
@@ -89,21 +85,13 @@ SideChain::SideChain(p2pool* pool, NetworkType type, const char* pool_name)
 
 	LOGINFO(1, log::LightCyan() << "network type  = " << type);
 
-	// TODO: remove this check once the code is ready for production
-	//
-	// This branch is a work in progress for the v17 hard fork and can't produce or verify a valid chain yet:
-	// - hardforks.cpp has no mainnet height for v17, so PoolBlock::deserialize would reject eventual v17 blocks.
-	//
-	// Unit tests build mainnet sidechains on purpose, so they skip this.
-#ifndef P2POOL_UNIT_TESTS
-	if (type != NetworkType::Testnet) {
-		LOGERR(0, "this build implements the upcoming v17 hard fork (FCMP++, Carrot, RandomX v2) and is not ready for production. "
-			"It must not be used on mainnet/stagenet - run it with a testnet wallet address instead.");
+	// VEY: funding outputs (mainnet and testnet) need the funding wallets of this network
+	if (!vey::init_funding(type)) {
+		LOGERR(0, "couldn't load the VEY funding configuration for " << type);
 		PANIC_STOP();
 	}
-#endif
 
-	if (m_poolName == "nano") {
+	if (m_poolName == "vey-nano") {
 		m_targetBlockTime = 30;
 		m_unclePenalty = 10;
 	}
@@ -139,28 +127,9 @@ SideChain::SideChain(p2pool* pool, NetworkType type, const char* pool_name)
 	  << m_chainWindowSize << '\0'
 	  << m_unclePenalty    << '\0';
 
-	constexpr char default_config[] = "mainnet\0" "default\0" "\0" "10\0" "100000\0" "2160\0" "20\0";
-	constexpr char mini_config[] = "mainnet\0" "mini\0" "\0" "10\0" "100000\0" "2160\0" "20\0";
-	constexpr char nano_config[] = "mainnet\0" "nano\0" "\0" "30\0" "100000\0" "2160\0" "10\0";
-	constexpr char beta_config[] = "testnet\0" "default\0" "\0" "10\0" "100000\0" "2160\0" "20\0";
-
-	// Hardcoded default consensus ID
-	if ((s.m_pos == sizeof(default_config) - 1) && (memcmp(buf, default_config, sizeof(default_config) - 1) == 0)) {
-		m_consensusId.assign(default_consensus_id, default_consensus_id + HASH_SIZE);
-	}
-	// Hardcoded mini consensus ID
-	else if ((s.m_pos == sizeof(mini_config) - 1) && (memcmp(buf, mini_config, sizeof(mini_config) - 1) == 0)) {
-		m_consensusId.assign(mini_consensus_id, mini_consensus_id + HASH_SIZE);
-	}
-	// Hardcoded nano consensus ID
-	else if ((s.m_pos == sizeof(nano_config) - 1) && (memcmp(buf, nano_config, sizeof(nano_config) - 1) == 0)) {
-		m_consensusId.assign(nano_consensus_id, nano_consensus_id + HASH_SIZE);
-	}
-	// Hardcoded beta consensus ID
-	else if ((s.m_pos == sizeof(beta_config) - 1) && (memcmp(buf, beta_config, sizeof(beta_config) - 1) == 0)) {
-		m_consensusId.assign(beta_consensus_id, beta_consensus_id + HASH_SIZE);
-	}
-	else {
+	// VEY sidechains have their own names ("vey", "vey-mini", "vey-nano"), so their consensus IDs
+	// never match an upstream sidechain and the two can never mix.
+	{
 #ifdef WITH_RANDOMX
 		const randomx_flags flags = randomx_get_flags();
 		randomx_cache* cache = randomx_alloc_cache(flags | RANDOMX_FLAG_LARGE_PAGES);
@@ -1204,6 +1173,12 @@ bool SideChain::get_outputs_blob(PoolBlock* block, uint64_t total_reward, std::v
 			return false;
 		}
 
+		// VEY: the funding total of a funded block isn't in a pruned blob, so its outputs can't be rebuilt
+		// from the total reward. Funded blocks are always sent with their outputs.
+		if (vey::funded_carrot(block->m_txinGenHeight, block->m_majorVersion)) {
+			return false;
+		}
+
 		PPLNSWindow window;
 
 		if (!get_payout_window(*block, parent, window) || !split_reward(block->m_majorVersion, total_reward, window, tmpWallets, tmpRewards)) {
@@ -1484,7 +1459,7 @@ void SideChain::print_status(bool obtain_sidechain_lock) const
 		"\nMonero node               = " << m_pool->current_host().m_displayName << fingerprint <<
 		"\nMain chain height         = " << m_pool->block_template().get_height() <<
 		"\nMain chain hashrate       = " << log::Hashrate(network_hashrate) <<
-		"\nSide chain ID             = " << (is_default() ? "default" : (is_mini() ? "mini" : (is_nano() ? "nano" : m_consensusIdDisplayStr.c_str()))) <<
+		"\nSide chain ID             = " << (is_default() ? "vey" : (is_mini() ? "vey-mini" : (is_nano() ? "vey-nano" : m_consensusIdDisplayStr.c_str()))) <<
 		"\nSide chain height         = " << tip_height + 1 <<
 		"\nSide chain hashrate       = " << log::Hashrate(pool_hashrate) <<
 		(hashrate_est ? "\nYour hashrate (pool-side) = " : "") << (hashrate_est ? log::Hashrate(hashrate_est) : log::Hashrate()) <<
@@ -1637,22 +1612,22 @@ uint64_t SideChain::last_updated() const
 
 bool SideChain::is_default() const
 {
-	return (memcmp(m_consensusId.data(), default_consensus_id, HASH_SIZE) == 0);
+	return (m_poolName == "vey") && m_poolPassword.empty();
 }
 
 bool SideChain::is_mini() const
 {
-	return (memcmp(m_consensusId.data(), mini_consensus_id, HASH_SIZE) == 0);
+	return (m_poolName == "vey-mini") && m_poolPassword.empty();
 }
 
 bool SideChain::is_nano() const
 {
-	return (memcmp(m_consensusId.data(), nano_consensus_id, HASH_SIZE) == 0);
+	return (m_poolName == "vey-nano") && m_poolPassword.empty();
 }
 
 bool SideChain::is_beta() const
 {
-	return (memcmp(m_consensusId.data(), beta_consensus_id, HASH_SIZE) == 0);
+	return false;
 }
 
 bool SideChain::split_reward(
@@ -2319,7 +2294,23 @@ void SideChain::verify(PoolBlock* block)
 	}
 
 	const bool is_carrot = (block->m_majorVersion >= HARDFORK_VERSION_CARROT);
-	const size_t num_outputs = is_carrot ? block->m_carrotOutputs.size() : block->m_outputAmounts.size();
+
+	// VEY: a funded coinbase has four funding outputs next to the miner outputs. Check them exactly
+	// and take them out, so the rest is verified like any other P2Pool coinbase.
+	const bool vey_funded = vey::funded_carrot(block->m_txinGenHeight, block->m_majorVersion);
+	std::vector<carrot::coinbase_tx_output> vey_miner_outputs;
+	uint64_t vey_pool = 0;
+
+	if (vey_funded && !vey::take_funding_outputs(block->m_txinGenHeight, block->m_carrotOutputs, vey_miner_outputs, vey_pool)) {
+		LOGWARN(3, "block at height = " << block->m_sidechainHeight <<
+			", id = " << block->m_sidechainId <<
+			", mainchain height = " << block->m_txinGenHeight << " has missing or invalid VEY funding outputs");
+		block->m_invalid = true;
+		return;
+	}
+
+	const std::vector<carrot::coinbase_tx_output>& block_carrot_outputs = vey_funded ? vey_miner_outputs : block->m_carrotOutputs;
+	const size_t num_outputs = is_carrot ? block_carrot_outputs.size() : block->m_outputAmounts.size();
 
 	// Post-Carrot split_reward will only guarantee num_outputs <= window.size()
 	if ((is_carrot && (window.size() < num_outputs)) || (!is_carrot && (window.size() != num_outputs))) {
@@ -2332,7 +2323,7 @@ void SideChain::verify(PoolBlock* block)
 	}
 
 	const uint64_t total_reward = is_carrot
-		? std::accumulate(block->m_carrotOutputs.begin(), block->m_carrotOutputs.end(), 0ULL, [](uint64_t a, const auto& b) { return a + b.amount; })
+		? std::accumulate(block_carrot_outputs.begin(), block_carrot_outputs.end(), 0ULL, [](uint64_t a, const auto& b) { return a + b.amount; })
 		: std::accumulate(block->m_outputAmounts.begin(), block->m_outputAmounts.end(), 0ULL, [](uint64_t a, uint64_t b) { return a + b; });
 
 	std::vector<const Wallet*> wallets;
@@ -2377,12 +2368,12 @@ void SideChain::verify(PoolBlock* block)
 
 		for (size_t i = 0; i < num_outputs; ++i) {
 #define CHECK_CARROT_OUTPUT_FIELD(X) \
-			if (!(block->m_carrotOutputs[i].X == outputs[i].X)) { \
+			if (!(block_carrot_outputs[i].X == outputs[i].X)) { \
 				LOGWARN(3, "block at height = " << block->m_sidechainHeight << \
 					", id = " << block->m_sidechainId << \
 					", mainchain height = " << block->m_txinGenHeight << \
 					" has an invalid output at index " << i << \
-					": got " #X << " = " << block->m_carrotOutputs[i].X << \
+					": got " #X << " = " << block_carrot_outputs[i].X << \
 					", expected " << outputs[i].X); \
 				block->m_invalid = true; \
 				/* let it print all mismatched fields before returning, so no "return;" here */ \

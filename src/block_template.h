@@ -123,6 +123,9 @@ private:
 
 	std::atomic<uint64_t> m_finalReward;
 
+	// VEY: funding total (subsidy / 5) in the current template, 0 if the block has no funding outputs
+	uint64_t m_veyPool;
+
 	// Temp vectors, will be cleaned up after use and skipped in copy constructor/assignment operators
 	std::vector<uint8_t> m_minerTx;
 	std::array<uint64_t, 25> m_minerTxKeccakState;

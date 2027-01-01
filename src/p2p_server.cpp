@@ -33,6 +33,7 @@
 #include "rapidjson_wrapper.h"
 #include "merge_mining_client.h"
 #include "i2p.h"
+#include "vey.h"
 
 #include <openssl/curve25519.h>
 #include <openssl/sha2.h>
@@ -45,10 +46,11 @@ LOG_CATEGORY(P2PServer)
 static constexpr char saved_peer_list_file_name[] = "p2pool_peers.txt";
 static constexpr char saved_onion_peer_list_file_name[] = "p2pool_onion_peers.txt";
 static constexpr char saved_i2p_peer_list_file_name[] = "p2pool_i2p_peers.txt";
-static const char* seed_nodes[] = { "seeds.p2pool.io", "main.p2poolpeers.net", "" };
-static const char* seed_nodes_mini[] = { "seeds-mini.p2pool.io", "mini.p2poolpeers.net", "" };
-static const char* seed_nodes_nano[] = { "seeds-nano.p2pool.io", "nano.p2poolpeers.net", ""};
-static const char* seed_nodes_beta[] = { "seeds-beta.p2pool.io", "beta.p2poolpeers.net", ""};
+// VEY P2Pool seed nodes: DNS names that resolve to public VEY P2Pool nodes (docs/VEY-P2POOL.md, "Seed nodes")
+static const char* seed_nodes[] = { "seeds.p2pool.veylorah.co.uk", "" };
+static const char* seed_nodes_mini[] = { "seeds-mini.p2pool.veylorah.co.uk", "" };
+static const char* seed_nodes_nano[] = { "seeds-nano.p2pool.veylorah.co.uk", ""};
+static const char* seed_nodes_beta[] = { "" };
 
 static constexpr int DEFAULT_BACKLOG = 16;
 static constexpr uint64_t DEFAULT_BAN_TIME = 600;
@@ -59,17 +61,9 @@ static constexpr uint64_t MAX_PEER_LIST_SIZE = 5000;
 
 namespace p2pool {
 
-static constexpr hash seed_onion_nodes[] = {
-	from_onion_v3_const("p2pseeds5qoenuuseyuqxhzzefzxpbhiq4z4h5hfbry5dxd5y2fwudyd.onion"),
-	from_onion_v3_const("p2pseedtwyepi4crkf4akceen4twejcptnsbm6gjmzdfgxua57hiijid.onion")
-};
-
-static constexpr hash seed_i2p_nodes[] = {
-	from_i2p_b32_const("p2pseeds2ggmpw62wdua6ll27awcndorshcg7nsbinc5xlhp6tqa.b32.i2p"),
-	from_i2p_b32_const("p2pse3irgfuks5eazbcwkcijsv6u3qtffl6zudct4t4kn2sinotq.b32.i2p"),
-	from_i2p_b32_const("h6jrh53yvlvzqqyy7abzjp2t4kidtheee7e7nfbynecroc7yvbjq.b32.i2p"),
-	from_i2p_b32_const("p2pz7uiuhfijlj3pho6jx2t7fegnxouu34xjyiyhulvouux4knkq.b32.i2p")
-};
+// VEY: no onion or I2P seed nodes yet. Add their addresses here once they run.
+static const std::vector<hash> seed_onion_nodes{};
+static const std::vector<hash> seed_i2p_nodes{};
 
 P2PServer::P2PServer(p2pool* pool)
 	: TCPServer(DEFAULT_BACKLOG, P2PClient::allocate, pool->params().m_socks5Proxy, pool->params().m_socks5ProxyType, pool->params().m_p2pProxyProtocol)
@@ -457,7 +451,7 @@ void P2PServer::update_peer_connections()
 		std::vector<hash> pubkeys = m_pool->side_chain().seen_onion_pubkeys();
 
 		// Add seed nodes
-		pubkeys.insert(pubkeys.end(), seed_onion_nodes, seed_onion_nodes + array_size(seed_onion_nodes));
+		pubkeys.insert(pubkeys.end(), seed_onion_nodes.begin(), seed_onion_nodes.end());
 
 		const uint32_t n = m_pool->params().m_noClearnetP2P ? N : (N / 2);
 
@@ -496,7 +490,7 @@ void P2PServer::update_peer_connections()
 		std::vector<hash> dest_hashes = m_pool->side_chain().seen_i2p_dest_hashes();
 
 		// Add seed nodes
-		dest_hashes.insert(dest_hashes.end(), seed_i2p_nodes, seed_i2p_nodes + array_size(seed_i2p_nodes));
+		dest_hashes.insert(dest_hashes.end(), seed_i2p_nodes.begin(), seed_i2p_nodes.end());
 
 		const uint32_t n = m_pool->params().m_noClearnetP2P ? N : (N / 2);
 
@@ -1216,6 +1210,13 @@ P2PServer::Broadcast::Broadcast(const PoolBlock& block, const PoolBlock* parent)
 
 	data->pruned_blob.insert(data->pruned_blob.end(), sidechain_data.begin(), sidechain_data.end());
 
+	// VEY: a pruned blob can't rebuild the outputs of a funded block (the funding total isn't in it),
+	// so funded blocks are only sent in full or compact unpruned form
+	if (vey::funded_carrot(block.m_txinGenHeight, block.m_majorVersion)) {
+		data->pruned_blob.clear();
+		data->compact_blob.clear();
+	}
+
 	data->parent_hash = block.m_parent;
 	data->uncle_hashes = block.m_uncles;
 }
@@ -1299,7 +1300,7 @@ void P2PServer::on_broadcast()
 					LOGERR(1, "compact unpruned blob broadcast is broken, error " << result);
 				}
 			}
-			{
+			if (!data->pruned_blob.empty()) {
 				PoolBlock check;
 				const int result = check.deserialize(data->pruned_blob.data(), data->pruned_blob.size(), m_pool->side_chain(), false, true);
 				if (result != 0) {
@@ -1359,7 +1360,7 @@ void P2PServer::on_broadcast()
 
 				size_t cur_broadcast_size;
 
-				if (has_parent && has_uncles) {
+				if (has_parent && has_uncles && !data->pruned_blob.empty()) {
 					what = Broadcast::PRUNED;
 					cur_broadcast_size = data->pruned_blob.size();
 				}
@@ -1775,7 +1776,7 @@ void P2PServer::check_for_updates(bool forced) const
 
 	if ((forced || s.precalcFinished()) && m_newP2PoolVersionDetected && s.p2pool_update_available()) {
 		LOGINFO(0, log::LightCyan() << "********************************************************************************");
-		LOGINFO(0, log::LightCyan() << "* An updated P2Pool version is available, visit p2pool.io for more information *");
+		LOGINFO(0, log::LightCyan() << "* An updated P2Pool version is available, see the VEY P2Pool releases for more information *");
 		LOGINFO(0, log::LightCyan() << "********************************************************************************");
 	}
 }

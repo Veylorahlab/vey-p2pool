@@ -23,6 +23,7 @@
 #include "crypto.h"
 #include "carrot.h"
 #include "merkle.h"
+#include "vey.h"
 
 LOG_CATEGORY(PoolBlock)
 
@@ -260,7 +261,14 @@ std::vector<uint8_t> PoolBlock::serialize_mainchain_data(MainchainLayout* layout
 	}
 
 	tx_extra.push_back(TX_EXTRA_NONCE);
-	writeVarint(extra_nonce_size, tx_extra);
+
+	// VEY: in a funded coinbase the merge mining tag is carried inside the nonce (see BlockTemplate::create_miner_tx)
+	if (vey::funded_carrot(m_txinGenHeight, m_majorVersion)) {
+		writeVarint(extra_nonce_size + 2 + m_merkleTreeDataSize + HASH_SIZE, tx_extra);
+	}
+	else {
+		writeVarint(extra_nonce_size, tx_extra);
+	}
 
 	if (!extra_nonce) {
 		extra_nonce = &m_extraNonce;

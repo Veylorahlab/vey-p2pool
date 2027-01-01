@@ -130,7 +130,9 @@ constexpr size_t HASH_SIZE = 32;
 constexpr uint8_t HARDFORK_VERSION_RANDOMX_V2 = 17;
 constexpr uint8_t HARDFORK_VERSION_FCMP_PP = 17;
 constexpr uint8_t HARDFORK_VERSION_CARROT = 17;
-constexpr uint8_t HARDFORK_SUPPORTED_VERSION = 18;
+// VEY: v19 (post-quantum payments) is live on mainnet; v20 is the proposed fork that allows
+// several miner outputs in a funded coinbase (see src/vey.h and docs/VEY-CONSENSUS-CHANGE.md)
+constexpr uint8_t HARDFORK_SUPPORTED_VERSION = 20;
 constexpr uint8_t MINER_REWARD_UNLOCK_TIME = 60;
 constexpr uint8_t NONCE_SIZE = 4;
 constexpr uint8_t EXTRA_NONCE_SIZE = 4;

@@ -23,6 +23,7 @@
 #include "wallet.h"
 #include "crypto.h"
 #include "carrot.h"
+#include "vey.h"
 #include "keccak.h"
 #include "mempool.h"
 #include "p2pool.h"
@@ -58,6 +59,7 @@ BlockTemplate::BlockTemplate(SideChain* sidechain, RandomX_Hasher_Base* hasher)
 	, m_timestamp(0)
 	, m_poolBlockTemplate(new PoolBlock())
 	, m_finalReward(0)
+	, m_veyPool(0)
 	, m_minerTxKeccakState{}
 	, m_minerTxKeccakStateInputLength(0)
 	, m_sidechainHashKeccakState{}
@@ -141,6 +143,7 @@ BlockTemplate& BlockTemplate::copy_nolock(const BlockTemplate& b)
 	m_timestamp = b.m_timestamp;
 	*m_poolBlockTemplate = *b.m_poolBlockTemplate;
 	m_finalReward = b.m_finalReward.load();
+	m_veyPool = b.m_veyPool;
 
 	m_minerTxKeccakState = b.m_minerTxKeccakState;
 	m_minerTxKeccakStateInputLength = b.m_minerTxKeccakStateInputLength;
@@ -273,6 +276,22 @@ void BlockTemplate::update(const MinerData& data, const Mempool& mempool, const 
 
 	if (data.major_version > HARDFORK_SUPPORTED_VERSION) {
 		LOGERR(1, "got hardfork version " << data.major_version << ", expected <= " << HARDFORK_SUPPORTED_VERSION);
+		return;
+	}
+
+	// VEY: until the pool-coinbase fork, a funded VEY block may pay exactly one miner output, so a P2Pool
+	// block (one output per miner) would be rejected by every VEY node. Don't mine such blocks.
+	const bool vey_funded = vey::funded_carrot(data.height, data.major_version);
+
+	if (vey_funded && (data.major_version < vey::HARDFORK_VERSION_POOL_COINBASE)) {
+		static std::atomic<uint64_t> last_warning{ 0 };
+		const uint64_t t = seconds_since_epoch();
+		if (t >= last_warning.load() + 60) {
+			last_warning = t;
+			LOGERR(0, "the VEY network is at fork v" << static_cast<int>(data.major_version) << ". VEY P2Pool needs fork v" <<
+				static_cast<int>(vey::HARDFORK_VERSION_POOL_COINBASE) << " (several miner outputs in a funded coinbase) before it can mine. "
+				"No block template is made. See docs/VEY-CONSENSUS-CHANGE.md");
+		}
 		return;
 	}
 
@@ -492,6 +511,11 @@ void BlockTemplate::update(const MinerData& data, const Mempool& mempool, const 
 	// This can over-estimate because:
 	// - amount varint sizes can be smaller
 	// - reward quantization algorithm can reduce the number of outputs
+	//
+	// VEY: the funding outputs take subsidy / 5. The template never goes into the block weight penalty zone
+	// on a funded chain, so the subsidy is always the full base reward and the funding total is fixed.
+	m_veyPool = vey_funded ? (get_base_reward(data.already_generated_coins) / 5) : 0;
+
 	const size_t miner_tx_weight_estimate = select_mempool_transactions(mempool);
 
 	const uint64_t base_reward = get_base_reward(data.already_generated_coins);
@@ -569,7 +593,7 @@ void BlockTemplate::update(const MinerData& data, const Mempool& mempool, const 
 			loop_escape_tx_drop_count = 0;
 		}
 
-		if (!SideChain::split_reward(data.major_version, reward_estimate, m_payoutWindow, m_wallets, m_rewards)) {
+		if ((reward_estimate <= m_veyPool) || !SideChain::split_reward(data.major_version, reward_estimate - m_veyPool, m_payoutWindow, m_wallets, m_rewards)) {
 			use_old_template();
 			return;
 		}
@@ -651,7 +675,8 @@ void BlockTemplate::update(const MinerData& data, const Mempool& mempool, const 
 
 				// Don't go into the penalty zone on the last 2 iterations to guarantee convergence
 				// Use the fixed "miner_tx_weight_estimate" instead of variable "miner_tx_weight" here to avoid pathological loops
-				if ((iter >= MAX_ITER - 2) && (final_weight + tx.weight + w - miner_tx_weight > data.median_weight)) {
+				// VEY: never on a funded chain (the funding total depends on the subsidy)
+				if ((vey_funded || (iter >= MAX_ITER - 2)) && (final_weight + tx.weight + w - miner_tx_weight > data.median_weight)) {
 					continue;
 				}
 
@@ -775,6 +800,13 @@ void BlockTemplate::update(const MinerData& data, const Mempool& mempool, const 
 
 	// Iterative algorithm didn't converge
 	if (!final_weight || (final_reward != reward_estimate)) {
+		use_old_template();
+		return;
+	}
+
+	// VEY: funded blocks must carry the full subsidy (see m_veyPool above)
+	if (vey_funded && (final_reward != base_reward + final_fees)) {
+		LOGWARN(3, "VEY funded block template went into the penalty zone, using the old template");
 		use_old_template();
 		return;
 	}
@@ -962,7 +994,7 @@ bool BlockTemplate::prewarm_carrot_outputs(const hash& prev_id) const
 		work->window = m_payoutWindow;
 		work->txkey_sec = m_poolBlockTemplate->m_txkeySec;
 		work->height = m_height;
-		work->reward = m_finalReward;
+		work->reward = m_finalReward - m_veyPool;
 
 		// Own the wallet data so pruning or a new template cannot invalidate it.
 		for (MinerShare& s : work->window.m_shares) {
@@ -1109,7 +1141,11 @@ size_t BlockTemplate::select_mempool_transactions(const Mempool& mempool)
 
 	// >= 0.034359738368 XMR is required for a 6 byte varint, add 1 byte per each potential 6-byte varint
 	// Use the hard-coded BASE_BLOCK_REWARD (0.6 XMR) because we're in the tail emission now
-	uint64_t r = BASE_BLOCK_REWARD;
+	// VEY: the subsidy is still far above the tail emission, so a funded template uses the real one (5 * funding total)
+	const uint64_t vey_base = std::max<uint64_t>(BASE_BLOCK_REWARD, m_veyPool * 5);
+	const size_t vey_extra_outputs = m_veyPool ? vey::NUM_FUNDING_OUTPUTS : 0;
+
+	uint64_t r = vey_base;
 	for (const auto& tx : m_mempoolTxs) {
 		r += tx.fee;
 	}
@@ -1120,6 +1156,8 @@ size_t BlockTemplate::select_mempool_transactions(const Mempool& mempool)
 	if (is_carrot) {
 		num_outputs = std::min<size_t>(num_outputs, r / PAYOUT_GRID_STEP);
 	}
+
+	num_outputs += vey_extra_outputs;
 
 	writeVarint(num_outputs, [&k](uint8_t) { ++k; });
 
@@ -1168,13 +1206,13 @@ size_t BlockTemplate::select_mempool_transactions(const Mempool& mempool)
 
 	LOGINFO(4, "mempool has " << total_mempool_transactions << " transactions, taking " << m_mempoolTxs.size() << " transactions from it");
 
-	r = BASE_BLOCK_REWARD;
+	r = vey_base;
 	for (const auto& tx : m_mempoolTxs) {
 		r += tx.fee;
 	}
 
 	if (is_carrot) {
-		num_outputs = std::min<size_t>(num_outputs, r / PAYOUT_GRID_STEP);
+		num_outputs = std::min<size_t>(m_payoutWindow.size(), r / PAYOUT_GRID_STEP) + vey_extra_outputs;
 	}
 
 	size_t outputs_size_estimate = num_outputs * b->output_blob_size_estimate();
@@ -1221,8 +1259,18 @@ int BlockTemplate::create_miner_tx(const MinerData& data, bool dry_run)
 	writeVarint(data.height, m_minerTx);
 	m_poolBlockTemplate->m_txinGenHeight = data.height;
 
-	// Number of outputs (1 output per miner)
-	writeVarint(num_outputs, m_minerTx);
+	// VEY: a funded coinbase also carries the four funding outputs
+	const bool vey_funded = vey::funded_carrot(data.height, data.major_version);
+	std::array<uint64_t, vey::NUM_FUNDING_OUTPUTS> vey_funds{};
+
+	if (vey_funded) {
+		vey::funding_split_pool(m_veyPool, vey_funds);
+	}
+
+	const size_t total_outputs = num_outputs + (vey_funded ? vey::NUM_FUNDING_OUTPUTS : 0);
+
+	// Number of outputs (1 output per miner, plus the VEY funding outputs)
+	writeVarint(total_outputs, m_minerTx);
 
 	m_poolBlockTemplate->m_ephPublicKeys.clear();
 	m_poolBlockTemplate->m_outputAmounts.clear();
@@ -1231,7 +1279,7 @@ int BlockTemplate::create_miner_tx(const MinerData& data, bool dry_run)
 
 	if (data.major_version >= HARDFORK_VERSION_CARROT) {
 		if (dry_run) {
-			m_poolBlockTemplate->m_carrotOutputs.resize(num_outputs);
+			m_poolBlockTemplate->m_carrotOutputs.resize(total_outputs);
 		}
 		else {
 			const bool result = carrot::build_coinbase_outputs(
@@ -1246,13 +1294,24 @@ int BlockTemplate::create_miner_tx(const MinerData& data, bool dry_run)
 				LOGERR(1, "create_miner_tx: failed to generate Carrot coinbase outputs");
 				return -4;
 			}
+
+			// Adds the funding outputs and keeps the Carrot output order
+			if (vey_funded && !vey::add_funding_outputs(data.height, m_veyPool, m_poolBlockTemplate->m_carrotOutputs)) {
+				LOGERR(1, "create_miner_tx: failed to add VEY funding outputs");
+				return -5;
+			}
+
+			if (m_poolBlockTemplate->m_carrotOutputs.size() != total_outputs) {
+				LOGERR(1, "create_miner_tx: got " << m_poolBlockTemplate->m_carrotOutputs.size() << " outputs, expected " << total_outputs);
+				return -6;
+			}
 		}
 
-		for (size_t i = 0; i < num_outputs; ++i) {
+		for (size_t i = 0; i < total_outputs; ++i) {
 			const carrot::coinbase_tx_output& o = m_poolBlockTemplate->m_carrotOutputs[i];
 
 			// Wrong order for the dry run, but we only need to know how many bytes they take
-			const uint64_t amount = dry_run ? m_rewards[i] : o.amount;
+			const uint64_t amount = dry_run ? ((i < num_outputs) ? m_rewards[i] : vey_funds[i - num_outputs]) : o.amount;
 
 			writeVarint(amount, [this](uint8_t b) {
 				m_minerTx.push_back(b);
@@ -1326,7 +1385,10 @@ int BlockTemplate::create_miner_tx(const MinerData& data, bool dry_run)
 	}
 
 	m_minerTxExtra.push_back(TX_EXTRA_NONCE);
-	writeVarint(EXTRA_NONCE_SIZE, m_minerTxExtra);
+
+	// VEY: a funded coinbase may only have the additional pubkeys, a nonce and padding in tx_extra. The merge
+	// mining tag goes inside the nonce then: same bytes, same offsets, only the nonce length covers it too.
+	writeVarint(vey_funded ? (EXTRA_NONCE_SIZE + 2 + m_poolBlockTemplate->m_merkleTreeDataSize + HASH_SIZE) : EXTRA_NONCE_SIZE, m_minerTxExtra);
 
 	uint64_t extraNonceOffsetInMinerTx = m_minerTxExtra.size();
 	m_minerTxExtra.insert(m_minerTxExtra.end(), EXTRA_NONCE_SIZE, 0);

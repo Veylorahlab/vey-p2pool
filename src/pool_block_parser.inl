@@ -177,6 +177,11 @@ int PoolBlock::deserialize(const uint8_t* data, size_t size, const SideChain& si
 				return __LINE__;
 			}
 
+			// VEY: funded blocks always travel with their outputs
+			if (vey::funded_carrot(m_txinGenHeight, m_majorVersion)) {
+				return __LINE__;
+			}
+
 			READ_VARINT(total_reward);
 
 			uint64_t tmp;
@@ -276,6 +281,16 @@ int PoolBlock::deserialize(const uint8_t* data, size_t size, const SideChain& si
 		EXPECT_BYTE(TX_EXTRA_NONCE);
 		READ_VARINT(m_extraNonceSize);
 
+		// VEY: in a funded coinbase the nonce also covers the merge mining tag that follows. Its length is checked
+		// against the tag below; the nonce itself is EXTRA_NONCE_SIZE bytes as usual.
+		const bool vey_funded = vey::funded_carrot(m_txinGenHeight, m_majorVersion);
+		uint64_t vey_wrapped_nonce_size = 0;
+
+		if (vey_funded) {
+			vey_wrapped_nonce_size = m_extraNonceSize;
+			m_extraNonceSize = EXTRA_NONCE_SIZE;
+		}
+
 		// Sanity check
 		if (m_majorVersion >= HARDFORK_VERSION_CARROT) {
 			// Extra nonce must be exactly 4 bytes post-Carrot
@@ -311,6 +326,10 @@ int PoolBlock::deserialize(const uint8_t* data, size_t size, const SideChain& si
 		READ_BUF(m_merkleRoot.h, HASH_SIZE);
 
 		if (static_cast<uint64_t>(data - mm_field_begin) != mm_field_size) {
+			return __LINE__;
+		}
+
+		if (vey_funded && (vey_wrapped_nonce_size != EXTRA_NONCE_SIZE + 2 + mm_field_size)) {
 			return __LINE__;
 		}
 

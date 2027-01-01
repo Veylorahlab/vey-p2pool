@@ -42,6 +42,7 @@
 #include "keccak.h"
 #include "merkle.h"
 #include "merge_mining_client.h"
+#include "vey.h"
 
 #include <openssl/curve25519.h>
 #include <openssl/sha2.h>
@@ -190,7 +191,7 @@ p2pool::p2pool(const Params& params)
 		throw std::exception();
 	}
 
-	m_sideChain = new SideChain(this, type, m_params.m_mini ? "mini" : (m_params.m_nano ? "nano" : nullptr));
+	m_sideChain = new SideChain(this, type, m_params.m_mini ? "vey-mini" : (m_params.m_nano ? "vey-nano" : nullptr));
 
 	// Update it for non-standard sidechain configs (including P2Pool-nano)
 	BLOCK_HEADERS_REQUIRED = std::max(BLOCK_HEADERS_REQUIRED, m_sideChain->monero_headers_required());
@@ -374,6 +375,15 @@ void p2pool::print_merge_mining_status() const
 
 void p2pool::handle_tx(TxMempoolData& tx)
 {
+	// VEY: from v19 the node announces post-quantum payments and deposits here too, but their "fee" is not
+	// what a block may pay its miner. The node leaves them out of get_miner_data's tx_backlog, which is
+	// the only mempool source P2Pool can trust, so transactions from this feed are not used.
+	if (m_networkMajorVersion.load(std::memory_order_acquire) >= vey::HARDFORK_VERSION_PQ_PAYMENT) {
+		LOGINFO(6, "tx " << tx.id << " from the txpool feed ignored (VEY v19+: mempool comes from miner data only)");
+		m_zmqLastActive = seconds_since_epoch();
+		return;
+	}
+
 	if (!tx.weight || !tx.fee) {
 		LOGWARN(1, "invalid transaction: tx id = " << tx.id << ", size = " << tx.blob_size << ", weight = " << tx.weight << ", fee = " << static_cast<double>(tx.fee) / 1e6 << " um");
 		return;
@@ -1742,7 +1752,7 @@ void p2pool::parse_get_version_rpc(const char* data, size_t size)
 		const uint64_t version_lo = version & 65535;
 		const uint64_t required_version_hi = required >> 16;
 		const uint64_t required_version_lo = required & 65535;
-		LOGERR(1, "monerod RPC v" << version_hi << '.' << version_lo << " is incompatible, update to RPC >= v" << required_version_hi << '.' << required_version_lo << " (Monero with FCMP++, Carrot and RandomX v2 support)");
+		LOGERR(1, "VEY node RPC v" << version_hi << '.' << version_lo << " is incompatible, update to RPC >= v" << required_version_hi << '.' << required_version_lo << " (VEY node v0.20.0.0 or newer)");
 		PANIC_STOP();
 	}
 
