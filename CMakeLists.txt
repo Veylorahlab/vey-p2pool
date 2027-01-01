@@ -20,7 +20,21 @@ option(WITH_GRPC "Include gRPC support. If this is turned off, p2pool will not b
 option(WITH_TLS "Include TLS support. If this is turned off, p2pool will not support Stratum TLS connections, and lack many other security features. It's recommended to keep it ON!" ON)
 option(WITH_INDEXED_HASHES "Save memory used for storing transaction hashes and public keys (a bit slower block verification and can potentially crash on overflow - use it at your own risk on a very low memory system)" OFF)
 
-option(WITH_MERGE_MINING_DONATION "Merge mine donations to the author. This doesn't affect your hashrate or payouts in any way - only unused merge mining capacity will be utilised. If you merge mine yourself, your settings will take priority." ON)
+option(WITH_MERGE_MINING_DONATION "Merge mine donations to the author. This doesn't affect your hashrate or payouts in any way - only unused merge mining capacity will be utilised. If you merge mine yourself, your settings will take priority." OFF)
+
+# VEY: the mainnet funding addresses and manifest hash come from the VEY source tree, so that P2Pool
+# always builds the funding outputs exactly as the VEY node does (src/vey.cpp).
+set(VEYLORAH_SOURCE_DIR "" CACHE PATH "Path to a checkout of the veylorah source (github.com/Veylorahlab/veylorah) matching the running VEY nodes")
+if (VEYLORAH_SOURCE_DIR)
+	set(VEY_MAINNET_CONFIG_FILE "${VEYLORAH_SOURCE_DIR}/src/veylorah_mainnet_config.h")
+	if (NOT EXISTS "${VEY_MAINNET_CONFIG_FILE}")
+		message(FATAL_ERROR "VEYLORAH_SOURCE_DIR: ${VEY_MAINNET_CONFIG_FILE} not found")
+	endif()
+	add_definitions(-DVEY_MAINNET_CONFIG_H="${VEY_MAINNET_CONFIG_FILE}")
+	message(STATUS "VEY mainnet funding configuration: ${VEY_MAINNET_CONFIG_FILE}")
+else()
+	message(WARNING "VEYLORAH_SOURCE_DIR is not set: this build can't mine on VEY mainnet (testnet and stagenet only)")
+endif()
 
 option(DEV_TEST_SYNC "[Developer only] Sync test, stop p2pool after sync is complete" OFF)
 option(DEV_WITH_TSAN "[Developer only] Compile with thread sanitizer" OFF)
@@ -134,6 +148,7 @@ set(HEADERS
 	src/util.h
 	src/uv_util.h
 	src/wallet.h
+	src/vey.h
 	src/zmq_reader.h
 	src/i2p.h
 )
@@ -172,6 +187,7 @@ set(SOURCES
 	src/thread_pool.cpp
 	src/util.cpp
 	src/wallet.cpp
+	src/vey.cpp
 	src/zmq_reader.cpp
 	src/i2p.cpp
 )

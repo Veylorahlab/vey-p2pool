@@ -32,13 +32,13 @@ static constexpr uint64_t P2P_BUF_SIZE = PoolBlock::max_block_size(HARDFORK_SUPP
 static_assert((P2P_BUF_SIZE & (P2P_BUF_SIZE - 1)) == 0, "P2P_BUF_SIZE is not a power of 2, fix MAX_BLOCK_SIZE_NEW");
 
 static constexpr size_t PEER_LIST_RESPONSE_MAX_PEERS = 16;
-static constexpr int DEFAULT_P2P_PORT = 37889;
-static constexpr int DEFAULT_P2P_PORT_MINI = 37888;
-static constexpr int DEFAULT_P2P_PORT_NANO = 37890;
-static constexpr int DEFAULT_P2P_PORT_BETA = 47889;
+static constexpr int DEFAULT_P2P_PORT = 37950;
+static constexpr int DEFAULT_P2P_PORT_MINI = 37951;
+static constexpr int DEFAULT_P2P_PORT_NANO = 37952;
+static constexpr int DEFAULT_P2P_PORT_BETA = 47950;
 
-static constexpr int DEFAULT_P2P_PORT_ONION = 28722;
-static constexpr int DEFAULT_P2P_PORT_I2P = 28723;
+static constexpr int DEFAULT_P2P_PORT_ONION = 28750;
+static constexpr int DEFAULT_P2P_PORT_I2P = 28751;
 
 static constexpr uint32_t PROTOCOL_VERSION_1_0 = 0x00010000UL;
 static constexpr uint32_t PROTOCOL_VERSION_1_1 = 0x00010001UL;

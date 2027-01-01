@@ -29,9 +29,10 @@ namespace {
 
 // Allow only regular addresses (no integrated addresses, no subaddresses)
 // Values taken from cryptonote_config.h (CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX)
-constexpr uint64_t valid_prefixes[] = { 18, 53, 24 };
+// VEY address prefixes: mainnet, testnet, stagenet (veylorah/src/cryptonote_config.h)
+constexpr uint64_t valid_prefixes[] = { 124, 121, 24 };
 
-constexpr uint64_t prefixes_subaddress[] = { 42, 63, 36 };
+constexpr uint64_t prefixes_subaddress[] = { 126, 123, 36 };
 
 constexpr std::array<int, 9> block_sizes{ 0, 2, 3, 5, 6, 7, 9, 10, 11 };
 constexpr int num_full_blocks = p2pool::Wallet::ADDRESS_LENGTH / block_sizes.back();
@@ -163,7 +164,7 @@ bool Wallet::decode(const char* address)
 	case prefixes_subaddress[0]:
 	case prefixes_subaddress[1]:
 	case prefixes_subaddress[2]:
-		LOGWARN(1, "Wallet address must be a main address (starting with 4...). Try \"p2pool --help\".");
+		LOGWARN(1, "Wallet address must be a VEY main address (starting with M on mainnet). Try \"p2pool --help\".");
 		return false;
 
 	default:
